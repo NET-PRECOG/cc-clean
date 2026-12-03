@@ -45,6 +45,8 @@ extension CCleanTheme.Accent {
     static let inventory  = Self(top: Color(hex: "64748B"), bottom: Color(hex: "1E293B"))  // 清单·石板灰蓝
     static let largeFile  = Self(top: Color(hex: "FBBF24"), bottom: Color(hex: "B45309"))  // 大文件·琥珀
     static let duplicate  = Self(top: Color(hex: "2DD4BF"), bottom: Color(hex: "0F766E"))  // 重复文件·青绿
+    static let maintenance = Self(top: Color(hex: "38BDF8"), bottom: Color(hex: "0369A1"))  // 系统维护·天蓝
+    static let shredder   = Self(top: Color(hex: "F87171"), bottom: Color(hex: "991B1B"))  // 文件粉碎·红
 }
 
 /// Color hex 初始化（设计规格色值）。
@@ -153,7 +155,9 @@ struct PageHeader<Trailing: View>: View {
     var body: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text(caption).font(.caption).foregroundStyle(.secondary)
+                if !caption.isEmpty {
+                    Text(caption).font(.caption).foregroundStyle(.secondary)
+                }
                 Text(title).font(.title2.bold())
             }
             Spacer()

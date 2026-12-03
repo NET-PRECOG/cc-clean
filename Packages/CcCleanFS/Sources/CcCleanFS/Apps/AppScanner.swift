@@ -123,6 +123,8 @@ public actor AppScanner {
     public static let defaultRoots = [
         "/Applications",
         "/Applications/Utilities",
+        "/System/Applications",
+        "/System/Applications/Utilities",
         "~/Applications",
     ]
 
@@ -135,7 +137,9 @@ public actor AppScanner {
     }
 
     /// 扫描全部应用。systemRoot 用于系统应用标记（默认 /System/Applications）。
-    public func scan(roots: [String]? = nil, homeDirectory: String? = nil) async -> [AppRecord] {
+    public func scan(
+        roots: [String]? = nil, homeDirectory: String? = nil, enrich: Bool = true
+    ) async -> [AppRecord] {
         let now = Date()
         let home = homeDirectory ?? FileManager.default.homeDirectoryForCurrentUser.path
         let scanRoots = (roots ?? Self.defaultRoots).map {
@@ -162,9 +166,12 @@ public actor AppScanner {
             return collected
         }
 
-        // 3. 来源判定需要全局事实（cask/pkg 集合）
+        // 3. 来源判定需要全局事实（cask/pkg 集合）；卸载首屏可跳过以快速返回。
+        guard enrich else {
+            logger.info("scanned \(records.count) apps (fast) from \(scanRoots.count) roots")
+            return records
+        }
         let enriched = await enrichSources(records, home: home)
-
         logger.info("scanned \(enriched.count) apps from \(scanRoots.count) roots")
         return enriched
     }

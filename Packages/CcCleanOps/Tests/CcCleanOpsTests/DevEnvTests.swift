@@ -171,7 +171,7 @@ struct DevEnvServiceTests {
             to: URL(fileURLWithPath: derived + "/App-abc/Build/out.o"))
 
         // 规则加载自 Shared/Resources（真实规则文件）
-        let service = DevEnvService.makeDefault(
+        let service = await DevEnvService.makeDefault(
             logger: Logger(category: .scan, buffer: LogBuffer(capacity: 10)))
         // 重定向 home：规则 roots 含 ~ —— RuleEngine 用 init 的 home（默认真实家目录）
         // DevEnvService 走真实家目录评估（本机 DerivedData 真实存在）→ 断言仅验证盘点通路

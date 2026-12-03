@@ -2,7 +2,16 @@ import SwiftUI
 import CcCleanCore
 import CcCleanFS
 
-/// 磁盘空间 ViewModel（F1 Treemap 空间构成；大文件/重复文件已拆分为独立功能页）。
+/// Treemap 节点（保留真实路径，支持下钻）。
+struct TreemapNode: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let path: String
+    let bytes: Int64
+    let isDirectory: Bool
+}
+
+/// 磁盘空间 ViewModel（F1 Treemap 空间构成 + Space Lens 下钻）。
 @Observable
 @MainActor
 final class SpaceViewModel {
@@ -11,13 +20,18 @@ final class SpaceViewModel {
 
     private(set) var isIndexing = false
     private(set) var indexingProgress: (scanned: Int, path: String)?
-    /// F1 Treemap 顶层节点（aggregate depth=1 降序前 12 + 其他合计）
-    private(set) var treemapNodes: [(name: String, bytes: Int64)] = []
+    private(set) var nodes: [TreemapNode] = []
+    private(set) var currentPath = ""
+    private(set) var breadcrumb: [(name: String, path: String)] = []
     private(set) var totalUsedBytes: Int64 = 0
     private(set) var lastScanAt: Date?
 
     /// 索引根（用户主目录；全盘扫描需全盘访问权限，基线 6.4）
     private var scanRoot: String { NSHomeDirectory() }
+
+    var currentDisplayName: String {
+        currentPath == scanRoot ? "主目录" : (currentPath as NSString).lastPathComponent
+    }
 
     // MARK: - 扫描
 
@@ -26,36 +40,65 @@ final class SpaceViewModel {
         isIndexing = true
         defer { isIndexing = false }
 
-        // FSIndex 初始化（复用索引库；构造参数统一走 FSIndexFactory）
         if index == nil {
             index = FSIndexFactory.make()
         }
         guard let index else { return }
 
         // 增量索引（性能基线：首次 < 90s / 增量 < 8s，基线 6.1）
-        let stats = await index.index(roots: [scanRoot], policy: IndexPolicy()) { scanned, path in
+        _ = await index.index(roots: [scanRoot], policy: IndexPolicy()) { scanned, path in
             Task { @MainActor in
                 self.indexingProgress = (scanned, path)
             }
         }
         totalUsedBytes = await index.allocatedSize(of: scanRoot)
 
-        // F1 Treemap 顶层节点（depth=1 降序前 12 + 其他合计）
-        let aggregated = await index.aggregate(under: scanRoot, depth: 1)
-        let sorted = aggregated
-            .filter { $0.key != scanRoot }
-            .map { (name: ($0.key as NSString).lastPathComponent, bytes: $0.value) }
-            .sorted { $0.bytes > $1.bytes }
-        if sorted.count > 12 {
-            let others = sorted.dropFirst(12).reduce(Int64(0)) { $0 + $1.bytes }
-            treemapNodes = Array(sorted.prefix(12)) + [("其他", others)]
-        } else {
-            treemapNodes = sorted
-        }
+        currentPath = scanRoot
+        breadcrumb = []
+        await loadChildren(scanRoot)
 
         lastScanAt = Date()
-        _ = stats
         indexingProgress = nil
+    }
+
+    // MARK: - 下钻（Space Lens）
+
+    /// 进入子目录：只重算当前层聚合，不重新全盘索引。
+    func drillDown(_ node: TreemapNode) async {
+        guard node.isDirectory, !node.path.isEmpty, node.path != currentPath else { return }
+        breadcrumb.append((name: currentDisplayName, path: currentPath))
+        currentPath = node.path
+        await loadChildren(node.path)
+    }
+
+    /// 面包屑返回祖先目录。
+    func navigate(to path: String) async {
+        guard path != currentPath,
+              let index = breadcrumb.firstIndex(where: { $0.path == path }) else { return }
+        breadcrumb = Array(breadcrumb.prefix(index))
+        currentPath = path
+        await loadChildren(path)
+    }
+
+    /// 当前层聚合：depth=1，超过 12 项合并「其他」（其他不可下钻）。
+    private func loadChildren(_ path: String) async {
+        guard let index else { return }
+        let aggregated = await index.aggregate(under: path, depth: 1)
+        var items = aggregated.filter { $0.key != path }.map { key, bytes -> TreemapNode in
+            let url = URL(fileURLWithPath: key)
+            let isDirectory = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            return TreemapNode(
+                id: key, name: (key as NSString).lastPathComponent,
+                path: key, bytes: bytes, isDirectory: isDirectory)
+        }.sorted { $0.bytes > $1.bytes }
+
+        if items.count > 12 {
+            let others = items.dropFirst(12).reduce(Int64(0)) { $0 + $1.bytes }
+            items = Array(items.prefix(12)) + [
+                TreemapNode(id: "__other__", name: "其他", path: "", bytes: others, isDirectory: false),
+            ]
+        }
+        nodes = items
     }
 }
 
@@ -109,7 +152,7 @@ enum TreemapLayout {
     }
 }
 
-/// 磁盘空间页（空间构成 Treemap；大文件/重复文件见 LargeFilesView / DuplicateFilesView）。
+/// 磁盘空间页（空间构成 Treemap + Space Lens 下钻）。
 struct SpaceView: View {
     @State private var model = SpaceViewModel()
 
@@ -148,40 +191,87 @@ struct SpaceView: View {
     private var treemapTab: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                if model.treemapNodes.isEmpty {
+                breadcrumb
+
+                if model.nodes.isEmpty {
                     Text("暂无数据，请刷新").foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, minHeight: 120)
                 } else {
-                    Canvas { context, size in
-                        let rects = TreemapLayout.layout(
-                            entries: model.treemapNodes,
-                            in: CGRect(origin: .zero, size: size))
-                        for treemapRect in rects {
-                            let path = Path(treemapRect.rect)
-                            context.fill(path, with: .color(.blue.opacity(0.15)))
-                            context.stroke(path, with: .color(.white), lineWidth: 2)
-                            if treemapRect.rect.width > 60, treemapRect.rect.height > 24 {
-                                context.draw(
-                                    Text(treemapRect.name).font(.caption2),
-                                    in: treemapRect.rect.insetBy(dx: 4, dy: 4))
-                            }
-                        }
-                    }
-                    .frame(height: 220)
-                    .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 8))
-
-                    ForEach(model.treemapNodes, id: \.name) { node in
-                        HStack {
-                            Text(node.name).lineLimit(1)
-                            Spacer()
-                            Text(CCleanTheme.formatBytes(node.bytes))
-                                .monospacedDigit().foregroundStyle(.secondary)
-                        }
-                        .font(.caption)
-                    }
+                    treemapCanvas
+                    nodeList
                 }
             }
             .padding(12)
+        }
+    }
+
+    private var breadcrumb: some View {
+        HStack(spacing: 6) {
+            ForEach(Array(model.breadcrumb.enumerated()), id: \.offset) { _, crumb in
+                Button(crumb.name) {
+                    Task { await model.navigate(to: crumb.path) }
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                Text("›").foregroundStyle(.tertiary)
+            }
+            Text(model.currentDisplayName).fontWeight(.semibold)
+        }
+        .font(.caption)
+    }
+
+    private var treemapCanvas: some View {
+        GeometryReader { geo in
+            let rects = TreemapLayout.layout(
+                entries: model.nodes.map { (name: $0.name, bytes: $0.bytes) },
+                in: CGRect(origin: .zero, size: geo.size))
+            Canvas { context, _ in
+                for treemapRect in rects {
+                    let node = model.nodes.first { $0.name == treemapRect.name }
+                    let base = node?.isDirectory == true ? Color.accentColor : Color.blue
+                    let path = Path(treemapRect.rect)
+                    context.fill(path, with: .color(base.opacity(0.18)))
+                    context.stroke(path, with: .color(.white.opacity(0.8)), lineWidth: 1.5)
+                    if treemapRect.rect.width > 60, treemapRect.rect.height > 24 {
+                        context.draw(
+                            Text(treemapRect.name).font(.caption2),
+                            in: treemapRect.rect.insetBy(dx: 4, dy: 4))
+                    }
+                }
+            }
+            .contentShape(Rectangle())
+            .gesture(SpatialTapGesture().onEnded { value in
+                guard let hit = rects.first(where: { $0.rect.contains(value.location) }),
+                      let node = model.nodes.first(where: {
+                          $0.name == hit.name && $0.isDirectory
+                      }) else { return }
+                Task { await model.drillDown(node) }
+            })
+        }
+        .frame(height: 240)
+        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var nodeList: some View {
+        ForEach(model.nodes) { node in
+            Button {
+                Task { await model.drillDown(node) }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: node.isDirectory ? "folder.fill" : "doc.fill")
+                        .foregroundStyle(node.isDirectory ? Color.accentColor : Color.secondary)
+                    Text(node.name).lineLimit(1)
+                    Spacer()
+                    Text(CCleanTheme.formatBytes(node.bytes))
+                        .monospacedDigit().foregroundStyle(.secondary)
+                    if node.isDirectory {
+                        Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                    }
+                }
+                .font(.caption)
+            }
+            .buttonStyle(.plain)
+            .disabled(!node.isDirectory)
         }
     }
 }

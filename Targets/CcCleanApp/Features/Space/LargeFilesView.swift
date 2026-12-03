@@ -24,6 +24,8 @@ final class LargeFilesViewModel {
     var searchText = ""
     /// 选中的分类过滤（nil = 全部）。
     var selectedCategory: LargeFileCategory?
+    /// 旧文件时间筛选（nil = 全部；90/180/365 天未改动）。
+    var olderThanDays: Int?
 
     /// 扫描根（用户主目录；全盘扫描需全盘访问权限）。
     private var scanRoot: String { NSHomeDirectory() }
@@ -61,10 +63,14 @@ final class LargeFilesViewModel {
 
     /// 分类 + 搜索双重过滤后的列表。
     var filteredFiles: [LargeFileEntry] {
-        largeFiles
+        var files = largeFiles
             .filter { trashedPaths.contains($0.path) == false }
             .filter { selectedCategory == nil || $0.category == selectedCategory }
             .filter { searchText.isEmpty || $0.path.lowercased().contains(searchText.lowercased()) }
+        if let olderThanDays {
+            files = LargeFileScanner.filterOldFiles(files, olderThanDays: olderThanDays)
+        }
+        return files
     }
 
     // MARK: - 操作
@@ -87,6 +93,7 @@ struct LargeFilesView: View {
         VStack(spacing: 0) {
             header
             categoryBar
+            ageBar
             fileList
         }
         .overlay(LoadingOverlay(
@@ -128,6 +135,26 @@ struct LargeFilesView: View {
             .padding(.horizontal, 12)
         }
         .padding(.vertical, 8)
+    }
+
+    /// 旧文件时间筛选（mtime 依据）。
+    private var ageBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ageChip("全部时间", days: nil)
+                ageChip("90 天未改动", days: 90)
+                ageChip("180 天未改动", days: 180)
+                ageChip("365 天未改动", days: 365)
+            }
+            .padding(.horizontal, 12)
+        }
+        .padding(.bottom, 6)
+    }
+
+    private func ageChip(_ title: String, days: Int?) -> some View {
+        categoryChip(title: title, isSelected: model.olderThanDays == days) {
+            model.olderThanDays = model.olderThanDays == days ? nil : days
+        }
     }
 
     private func categoryChip(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {

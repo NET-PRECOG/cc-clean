@@ -179,8 +179,12 @@ private final class OutputBox: @unchecked Sendable {
     }
 }
 
-/// 单次运行中的进程封装。Process 非 Sendable，所有访问经内部串行队列，
-/// 跨并发域只传递本类型（@unchecked Sendable 由串行化保证）。
+/// 单次运行中的进程封装。Process 非 Sendable，所有访问经内部锁串行化，
+/// 跨并发域只传递本类型（@unchecked Sendable）。
+///
+/// 关键：**不使用 `waitUntilExit` + 无界 `readDataToEndOfFile`**。
+/// 当被终止进程的子进程仍持有 stdout/stderr 管道时，读 EOF 会永久阻塞，
+/// 这是「包管理器超时后卡死」的根因。改为 terminationHandler 放行 + 有界残余读取。
 private final class RunningProcess: @unchecked Sendable {
 
     enum TerminateReason { case timeout, cancelled }
@@ -191,8 +195,11 @@ private final class RunningProcess: @unchecked Sendable {
     private let outBox: OutputBox
     private let errBox: OutputBox
     private let flags = TerminationFlags()
-    private let queue = DispatchQueue(label: "com.cclean.processrunner")
+
+    private let stateLock = NSLock()
     private var finished = false
+    private var exitSignaled = false
+    private var exitWaiters: [CheckedContinuation<Void, Never>] = []
 
     init(spec: ProcessSpec) {
         outBox = OutputBox(limit: spec.outputLimit)
@@ -207,6 +214,10 @@ private final class RunningProcess: @unchecked Sendable {
     }
 
     func start() throws {
+        // 先挂终止回调，避免进程快速退出时漏掉信号。
+        process.terminationHandler = { [weak self] _ in
+            self?.signalExit()
+        }
         do {
             try process.run()
         } catch let error as CocoaError where error.code == .fileNoSuchFile {
@@ -226,45 +237,89 @@ private final class RunningProcess: @unchecked Sendable {
     }
 
     /// 优雅终止：SIGTERM → 500ms → SIGKILL。
-    /// 注意：信号发送不得经内部队列（队列可能正被 waitUntilExit 阻塞，导致终止任务饿死）。
-    /// Process.terminate()/isRunning 的读取在 Apple 平台为线程安全操作。
+    /// 终止后无论 terminationHandler 是否回调，都放行等待者，避免永久卡死。
     func terminate(reason: TerminateReason) {
         flags.mark(reason == .timeout ? .timeout : .cancelled)
         process.terminate()
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { [self] in
-            if process.isRunning {
-                kill(process.processIdentifier, SIGKILL)
+        let pid = process.processIdentifier
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self else { return }
+            if self.process.isRunning {
+                kill(pid, SIGKILL)
             }
+            self.signalExit()
         }
     }
 
-    /// 等待退出并完成收尾（handler 摘除 + 残余数据读取）。幂等。
+    /// 等待退出（由 terminationHandler 或终止兜底放行），随后收尾。
     func waitAndFinish() async {
+        await waitExit()
+        finalize()
+    }
+
+    private func waitExit() async {
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-            queue.async { [self] in
-                if finished {
-                    cont.resume()
-                    return
-                }
-                finished = true
-                process.waitUntilExit()
-                outPipe.fileHandleForReading.readabilityHandler = nil
-                errPipe.fileHandleForReading.readabilityHandler = nil
-                outBox.append(outPipe.fileHandleForReading.readDataToEndOfFile())
-                errBox.append(errPipe.fileHandleForReading.readDataToEndOfFile())
+            stateLock.lock()
+            if exitSignaled {
+                stateLock.unlock()
                 cont.resume()
+                return
             }
+            exitWaiters.append(cont)
+            stateLock.unlock()
         }
+    }
+
+    private func signalExit() {
+        stateLock.lock()
+        if exitSignaled {
+            stateLock.unlock()
+            return
+        }
+        exitSignaled = true
+        let waiters = exitWaiters
+        exitWaiters.removeAll()
+        stateLock.unlock()
+        for waiter in waiters {
+            waiter.resume()
+        }
+    }
+
+    /// 收尾（幂等）：摘除 handler，并在有界时间内读取残余输出。
+    private func finalize() {
+        stateLock.lock()
+        if finished {
+            stateLock.unlock()
+            return
+        }
+        finished = true
+        stateLock.unlock()
+
+        outPipe.fileHandleForReading.readabilityHandler = nil
+        errPipe.fileHandleForReading.readabilityHandler = nil
+
+        drain(outPipe.fileHandleForReading, into: outBox)
+        drain(errPipe.fileHandleForReading, into: errBox)
+    }
+
+    /// 有界读取残余：0.5s 内未读到 EOF 就放弃，避免被仍持有管道的子进程拖死。
+    private func drain(_ handle: FileHandle, into box: OutputBox) {
+        let semaphore = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .utility).async {
+            box.append(handle.readDataToEndOfFile())
+            semaphore.signal()
+        }
+        _ = semaphore.wait(timeout: .now() + 0.5)
     }
 
     var exitCode: Int32 {
-        queue.sync { process.terminationStatus }
+        if process.isRunning { return -1 }
+        return process.terminationStatus
     }
 
-    /// 取消竞态窗口检测：返回并清除 onCancel 标记（避免重复等待）。
+    /// 取消竞态窗口检测：返回取消标记。
     func consumeCancelledFlag() -> Bool {
-        let was = flags.cancelled
-        return was
+        flags.cancelled
     }
 
     func collectResult() -> (stdout: String, stderr: String, truncated: Bool, timedOut: Bool, terminated: Bool) {

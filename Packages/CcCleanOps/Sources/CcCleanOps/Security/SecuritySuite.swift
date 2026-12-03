@@ -28,7 +28,8 @@ public actor SecuritySuite {
 
     private let appEnvironment: AppEnvironmentProviding
     private let runner = ProcessRunner()
-    private let logger: Logger
+    /// internal：供同模块的恶意软件扫描 extension 复用同一日志通道。
+    let logger: Logger
 
     public init(
         appEnvironment: AppEnvironmentProviding, logger: Logger

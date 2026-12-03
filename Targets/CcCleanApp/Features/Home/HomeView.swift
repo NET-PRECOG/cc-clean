@@ -1,109 +1,230 @@
 import SwiftUI
 import CcCleanCore
+import CcCleanFS
 
-/// 普通列表模式首页：品牌行 → 一键清理 → 磁盘空间 → 其余功能行；
-/// 无自定义背景色；内容滚动经过顶部时呈毛玻璃穿透效果；窗口交通灯保持不动。
+private struct FeatureCard: Identifiable {
+    var id: String { title }
+    let title: String
+    let icon: String
+    let accent: CCleanTheme.Accent
+    let destination: AnyView
+}
+
+/// 主界面：左侧分组菜单 + 右侧选中功能页（单窗口左右分栏）。
 struct HomeView: View {
+
     @Environment(CapabilityViewModel.self) private var capability
-    /// 导航路径（状态栏面板「运行智能扫描」经通知驱动跳转）。
-    @State private var path = NavigationPath()
 
-    /// 磁盘行副标题（refreshDisk 拉取真实用量后更新）。
-    @State private var diskSubtitle = "空间构成分析"
+    /// 当前选中（"概览" = 初始摘要页，避免启动即触发扫描）。
+    @State private var selected = "概览"
+    @State private var diskUsedText = "—"
+    /// 实际渲染的功能页（切换防抖后更新；同一时刻只渲染一个页面，避免多页叠加卡死）。
+    @State private var rendered = "概览"
+    @State private var switchTask: Task<Void, Never>?
 
-    /// 功能行清单（一键清理 → 应用卸载 → 磁盘空间 → 启动与扩展 → 大文件 → 重复文件
-    /// → 包管理器 → 开发环境 → 隐私与安全 → 设置）。
-    private var cards: [(title: String, subtitle: String, icon: String, accent: CCleanTheme.Accent, destination: AnyView)] { [
-        ("一键清理", "智能扫描并清理基础垃圾", "sparkle.magnifyingglass", .scan, AnyView(SmartScanView())),
-        ("应用卸载", "深度卸载应用并清理全部残留", "trash.fill", .app, AnyView(UninstallView())),
-        ("磁盘空间", diskSubtitle, "externaldrive.fill", .disk, AnyView(SpaceView())),
-        ("启动与扩展", "管理开机自启动与后台守护项", "paperplane.fill", .loginItem, AnyView(StartupItemsView())),
-        ("大文件", "定位占空间的大文件并分类浏览", "doc.text.fill", .largeFile, AnyView(LargeFilesView())),
-        ("重复文件", "内容相同的冗余文件检测与清理", "doc.on.doc.fill", .duplicate, AnyView(DuplicateFilesView())),
-        ("包管理器", "npm · pnpm · uv · conda · cargo", "shippingbox.fill", .packages, AnyView(MultiPackageManagerView())),
-        ("开发环境", "JDK / PATH / 缓存 / Android SDK", "hammer.fill", .devTools, AnyView(DevToolsView())),
-        ("隐私与安全", "可疑签名 · TCC 权限 · 隐私痕迹", "hand.raised.fill", .privacy, AnyView(SecurityView())),
-        ("设置", "权限能力 · 诊断 · 版本信息", "gearshape.fill", .inventory, AnyView(SettingsView())),
+    private var groups: [(title: String, items: [FeatureCard])] { [
+        ("清理", [
+            FeatureCard(title: "一键清理", icon: "sparkle.magnifyingglass", accent: .scan, destination: AnyView(SmartScanView())),
+            FeatureCard(title: "应用卸载", icon: "trash.fill", accent: .app, destination: AnyView(UninstallView())),
+            FeatureCard(title: "更新中心", icon: "arrow.triangle.2.circlepath", accent: .packages, destination: AnyView(UpdateCenterView())),
+            FeatureCard(title: "系统维护", icon: "wrench.and.screwdriver.fill", accent: .maintenance, destination: AnyView(MaintenanceView())),
+        ]),
+        ("空间", [
+            FeatureCard(title: "磁盘空间", icon: "externaldrive.fill", accent: .disk, destination: AnyView(SpaceView())),
+            FeatureCard(title: "大文件", icon: "doc.text.fill", accent: .largeFile, destination: AnyView(LargeFilesView())),
+            FeatureCard(title: "重复文件", icon: "doc.on.doc.fill", accent: .duplicate, destination: AnyView(DuplicateFilesView())),
+            FeatureCard(title: "文件粉碎", icon: "trash.slash.fill", accent: .shredder, destination: AnyView(ShredderView())),
+        ]),
+        ("工具", [
+            FeatureCard(title: "启动与扩展", icon: "paperplane.fill", accent: .loginItem, destination: AnyView(StartupItemsView())),
+            FeatureCard(title: "包管理器", icon: "shippingbox.fill", accent: .packages, destination: AnyView(MultiPackageManagerView())),
+            FeatureCard(title: "开发环境", icon: "hammer.fill", accent: .devTools, destination: AnyView(DevToolsView())),
+        ]),
+        ("系统", [
+            FeatureCard(title: "隐私与安全", icon: "hand.raised.fill", accent: .privacy, destination: AnyView(SecurityView())),
+            FeatureCard(title: "设置", icon: "gearshape.fill", accent: .inventory, destination: AnyView(SettingsView())),
+        ]),
     ] }
 
+    private var allCards: [FeatureCard] { groups.flatMap(\.items) }
+
     var body: some View {
-        NavigationStack(path: $path) {
-            ScrollView {
-                VStack(spacing: 0) {
-                    // 第一行：品牌（leading 预留交通灯空间）
-                    brandRow
-
-                    // 能力横幅（基线 11.3 ⑦ 统一降级组件）
-                    capabilityBanner
-                        .padding(.horizontal, 24)
-                        .padding(.top, 12)
-
-                    // 功能列表（玻璃卡片直接排列；无外层包裹容器，主窗口自身即玻璃）
-                    VStack(spacing: 10) {
-                        ForEach(cards, id: \.title) { card in
-                            NavigationLink(value: card.title) {
-                                FeatureRowView(
-                                    title: card.title, subtitle: card.subtitle,
-                                    systemImage: card.icon, accent: card.accent)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    // 列表与品牌 title 左缘对齐（距左 20）
-                    .padding(.leading, 20)
-                    .padding(.trailing, 24)
-                    .padding(.top, 14)
-                    .padding(.bottom, 24)
-                }
-            }
-            // 顶部毛玻璃垫层：内容滚动经过时透出模糊（交通灯悬浮区内）
-            .safeAreaInset(edge: .top, spacing: 0) {
-                Color.clear
-                    .frame(height: 6)
-                    .frame(maxWidth: .infinity)
-                    .background(.ultraThinMaterial)
-            }
-            .navigationDestination(for: String.self) { key in
-                if key == "一键清理" {
-                    SmartScanView()
-
-                } else if let match = cards.first(where: { $0.title == key }) {
-                    match.destination
-                }
-            }
-            // 状态栏面板「运行智能扫描」→ 打开主窗口并直达智能扫描页
-            .onReceive(NotificationCenter.default.publisher(for: .openSmartScan)) { _ in
-                path.append("一键清理")
-            }
-            .task { await refreshDisk() }
+        HStack(spacing: 12) {
+            sidebar
+                .frame(width: 204)
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Color.white.opacity(0.06))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.10), lineWidth: 1))
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .scrollContentBackground(.hidden)
+                .background(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(Color.white.opacity(0.04))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.09), lineWidth: 1))
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
+        .padding(12)
         .frame(minWidth: 900, minHeight: 620)
-        // CleanUp 同款玻璃窗口：毛玻璃底（主窗口由 AppKit 托管，此为持续透明兜底）
-        .background(GlassWindowBackground())
+        .background(GlassWindowBackground().ignoresSafeArea())
         .modifier(GlassWindowSetup())
         .preferredColorScheme(.dark)
-    }
-
-    // MARK: - 品牌行
-
-    /// 第一行品牌（清除背景色后直接置于列表顶部；距左 20）。
-    private var brandRow: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("CcClean")
-                .font(.system(size: 26, weight: .bold))
-            Text("macOS 软件管家 · 本地处理、无云、无遥测")
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
+        .onReceive(NotificationCenter.default.publisher(for: .openSmartScan)) { _ in
+            selected = "一键清理"
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.leading, 20)
-        .padding(.trailing, 24)
-        .padding(.top, 10)
+        .task {
+            await refreshDisk()
+            await prewarmApps()
+        }
     }
 
-    // MARK: - 数据
+    // MARK: - 左侧菜单
 
-    /// 根卷用量（volumeTotalCapacity / volumeAvailableCapacity；失败保持占位）。
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("CcClean").font(.system(size: 18, weight: .bold))
+                Text("本地处理 · 无云 · 无遥测")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 32)
+            .padding(.bottom, 10)
+
+            if capability.missingCount > 0 {
+                Button {
+                    Task { await capability.requestFirstMissing() }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.yellow)
+                        Text("缺 \(capability.missingCount) 项权限")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                }
+                .buttonStyle(.plain)
+            }
+
+            Divider().opacity(0.2).padding(.vertical, 4)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    SidebarItem(
+                        icon: "square.grid.2x2.fill", title: "概览",
+                        accent: .inventory, selected: selected == "概览"
+                    ) { selected = "概览" }
+
+                    ForEach(groups, id: \.title) { group in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(group.title)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.secondary.opacity(0.7))
+                                .padding(.horizontal, 10)
+                                .padding(.bottom, 2)
+                            ForEach(group.items) { card in
+                                SidebarItem(
+                                    icon: card.icon, title: card.title, accent: card.accent,
+                                    selected: selected == card.id
+                                ) { selected = card.id }
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+            }
+        }
+
+    }
+
+    // MARK: - 右侧内容
+
+    /// 单页条件渲染：只渲染当前停留页；切换防抖避免快速连点时依次创建并扫描所有中间页。
+    private var content: some View {
+        Group {
+            if rendered == "概览" {
+                overviewPane
+            } else if let card = allCards.first(where: { $0.id == rendered }) {
+                card.destination
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                overviewPane
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: selected) { _, newValue in
+            switchTask?.cancel()
+            switchTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled else { return }
+                rendered = newValue
+            }
+        }
+    }
+
+    private var overviewPane: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("概览").font(.system(size: 24, weight: .bold))
+                Text("从左侧选择功能开始使用")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+            HStack(spacing: 12) {
+                overviewCard(
+                    icon: "internaldrive.fill", title: "磁盘已用",
+                    value: diskUsedText, accent: .disk)
+                overviewCard(
+                    icon: "checkmark.shield.fill", title: "权限状态",
+                    value: capability.missingCount == 0 ? "就绪" : "缺 \(capability.missingCount) 项",
+                    accent: .privacy)
+            }
+            Spacer()
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func overviewCard(
+        icon: String, title: String, value: String, accent: CCleanTheme.Accent
+    ) -> some View {
+        HStack(spacing: 12) {
+            AccentBadge(systemImage: icon, accent: accent, size: 36)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(value).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                Text(title).font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity)
+        .background(GlassPanelBackground())
+    }
+
+    /// 启动后台预热应用台账（快速元数据扫描 0.03s 级），仅缓存为空时执行。
+    private func prewarmApps() async {
+        let repo = AppInventoryRepository(
+            store: DatabaseStoreHolder.shared,
+            scanner: AppScanner(logger: Logger(category: .scan)))
+        if await repo.loadCached().isEmpty {
+            _ = await repo.refresh()
+        }
+    }
+
     private func refreshDisk() async {
         do {
             let values = try URL(fileURLWithPath: "/")
@@ -113,28 +234,47 @@ struct HomeView: View {
             guard total > 0 else { return }
             let used = max(total - free, 0)
             let fraction = Int(used * 100 / total)
-            let usedText = ByteCountFormatter.string(fromByteCount: used, countStyle: .decimal)
-            let totalText = ByteCountFormatter.string(fromByteCount: total, countStyle: .decimal)
-            diskSubtitle = "已用 \(fraction)% · \(usedText) / \(totalText)"
+            let usedText = CCleanTheme.formatBytes(used, style: .decimal)
+            let totalText = CCleanTheme.formatBytes(total, style: .decimal)
+            diskUsedText = "\(fraction)% · \(usedText) / \(totalText)"
         } catch {
             // 保持占位（不伪造）
         }
     }
+}
 
-    /// 统一降级组件（基线 11.3 ⑦）。
-    @ViewBuilder
-    private var capabilityBanner: some View {
-        if capability.missingCount > 0 {
-            HStack(spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.yellow)
-                Text("缺少 \(capability.missingCount) 项权限，部分功能降级")
-                Spacer()
-                Button("去授权") { Task { await capability.requestFirstMissing() } }
-                Button("设置…") {}
+/// 侧边栏菜单项（选中高亮 + hover 微亮）。
+private struct SidebarItem: View {
+    let icon: String
+    let title: String
+    let accent: CCleanTheme.Accent
+    let selected: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: icon)
+                    .font(.system(size: 12, weight: .medium))
+                    .frame(width: 18)
+                    .foregroundStyle(selected ? Color.white : accent.top)
+                Text(title)
+                    .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                Spacer(minLength: 0)
             }
-            .padding(10)
-            .background(.yellow.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(
+                        selected
+                            ? Color.white.opacity(0.14)
+                            : Color.white.opacity(hovering ? 0.06 : 0))
+            )
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
     }
 }

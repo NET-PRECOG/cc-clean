@@ -82,16 +82,18 @@ public enum Operation: Codable, Sendable, Equatable {
     case thinBinaries(paths: [String], keepArch: String)
     /// 清空废纸篓指定条目（永久删除，不可撤销）
     case emptyTrash(paths: [String])
+    /// 覆写擦除后删除（不可撤销；SSD/APFS 不保证物理擦除）
+    case shred(paths: [String], passes: Int)
 
     enum Kind: String, Codable {
         case trash, removeSystem, backupAndRemove, bootout, bootstrap
         case forgetReceipt, resetTCC, editPlist, runWhitelistedCommand, thinBinaries
-        case emptyTrash
+        case emptyTrash, shred
     }
 
     enum CodingKeys: String, CodingKey {
         case kind, paths, backupRoot, plist, pkgID, bundleID, services
-        case mutations, executable, args, keepArch
+        case mutations, executable, args, keepArch, passes
     }
 
     public init(from decoder: Decoder) throws {
@@ -129,6 +131,10 @@ public enum Operation: Codable, Sendable, Equatable {
             )
         case .emptyTrash:
             self = .emptyTrash(paths: try c.decode([String].self, forKey: .paths))
+        case .shred:
+            self = .shred(
+                paths: try c.decode([String].self, forKey: .paths),
+                passes: try c.decode(Int.self, forKey: .passes))
         }
     }
 
@@ -173,6 +179,10 @@ public enum Operation: Codable, Sendable, Equatable {
         case .emptyTrash(let paths):
             try c.encode(Kind.emptyTrash, forKey: .kind)
             try c.encode(paths, forKey: .paths)
+        case .shred(let paths, let passes):
+            try c.encode(Kind.shred, forKey: .kind)
+            try c.encode(paths, forKey: .paths)
+            try c.encode(passes, forKey: .passes)
         }
     }
 
@@ -182,7 +192,7 @@ public enum Operation: Codable, Sendable, Equatable {
         case .trash, .editPlist: return true
         case .backupAndRemove, .bootout: return true
         case .removeSystem, .bootstrap, .forgetReceipt, .emptyTrash,
-             .resetTCC, .runWhitelistedCommand, .thinBinaries: return false
+             .resetTCC, .runWhitelistedCommand, .thinBinaries, .shred: return false
         }
     }
 
@@ -190,7 +200,7 @@ public enum Operation: Codable, Sendable, Equatable {
     public var affectedPaths: [String] {
         switch self {
         case .trash(let p), .removeSystem(let p), .backupAndRemove(let p, _),
-             .thinBinaries(let p, _), .emptyTrash(let p):
+             .thinBinaries(let p, _), .emptyTrash(let p), .shred(let p, _):
             return p
         case .bootout(let plistPath), .editPlist(let plistPath, _):
             return [plistPath]

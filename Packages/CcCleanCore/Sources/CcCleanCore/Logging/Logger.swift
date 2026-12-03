@@ -116,6 +116,7 @@ public struct Logger: Sendable {
         case .fault: type = .fault
         }
         os_log("%{public}@", log: osLog, type: type, sanitized)
+        FileLogSink.shared.append(entry)
     }
 
     // MARK: - 脱敏

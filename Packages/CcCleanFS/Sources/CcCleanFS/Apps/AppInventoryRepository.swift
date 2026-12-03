@@ -15,9 +15,20 @@ public actor AppInventoryRepository {
 
     /// 全量刷新：扫描（元数据阶段）→ 覆盖写 app_record → 返回记录。
     public func refresh() async -> [AppRecord] {
-        let records = await scanner.scan()
+        // 同一 bundleId 可能同时出现在 /Applications 与 /System/Applications，先去重再落库。
+        let records = Self.deduplicated(await scanner.scan(enrich: false))
         await upsert(records)
         return records
+    }
+
+    /// 按 bundleId 去重（保留首个），避免主键冲突导致整批写入回滚。
+    static func deduplicated(_ records: [AppRecord]) -> [AppRecord] {
+        var seen = Set<String>()
+        var result: [AppRecord] = []
+        for record in records where seen.insert(record.bundleId).inserted {
+            result.append(record)
+        }
+        return result
     }
 
     /// 读缓存台账（二次启动路径）。
@@ -63,7 +74,7 @@ public actor AppInventoryRepository {
                 for r in records {
                     try db.execute(
                         sql: """
-                        INSERT INTO app_record (
+                        INSERT OR REPLACE INTO app_record (
                             bundle_id, bundle_path, display_name, bundle_name, executable_name,
                             short_version, build_version, team_identifier, minimum_system,
                             install_source, signature, architecture, size_bytes, data_bytes,

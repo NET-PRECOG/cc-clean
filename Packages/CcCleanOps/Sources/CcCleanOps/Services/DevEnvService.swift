@@ -34,7 +34,8 @@ public actor DevEnvService {
     }
 
     /// 便捷构造：加载内置 devenv 规则（Shared/Resources/rules/devenv/devenv-cache.json）。
-    public static func makeDefault(logger: Logger) -> DevEnvService {
+    /// 必须 await 规则加载完成后再返回，否则 inventory 会读到空规则集。
+    public static func makeDefault(logger: Logger) async -> DevEnvService {
         let rulesRoot = Paths.sharedResources.appendingPathComponent("rules", isDirectory: true)
         var rules: [RuleFile] = []
         let cacheFile = rulesRoot
@@ -45,9 +46,7 @@ public actor DevEnvService {
             rules = pack.rules
         }
         let engine = RuleEngine(protected: .builtin, logger: logger)
-        Task {
-            try? await engine.load(rules)
-        }
+        try? await engine.load(rules)
         return DevEnvService(ruleEngine: engine, logger: logger)
     }
 

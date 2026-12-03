@@ -36,10 +36,15 @@ public enum Paths {
         appSupport.appendingPathComponent("Snapshots", isDirectory: true)
     }
 
-    /// 随包签名资源根（Shared/Resources 在 Xcode 工程中以 bundle resource 提供；
-    /// SPM/CLI 场景下回退到仓库内路径）。
+    /// 随包签名资源根：优先读取 App bundle 内 `Contents/Resources/Shared/Resources`；
+    /// SPM/CLI/测试场景回退到仓库内路径。
     public static var sharedResources: URL {
-        URL(fileURLWithPath: #filePath)
+        if let bundled = Bundle.main.resourceURL?
+            .appendingPathComponent("Shared/Resources", isDirectory: true),
+           FileManager.default.fileExists(atPath: bundled.path) {
+            return bundled
+        }
+        return URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()  // Sources/CcCleanCore
             .deletingLastPathComponent()  // Sources
             .deletingLastPathComponent()  // Packages/CcCleanCore

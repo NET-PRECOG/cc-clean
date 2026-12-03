@@ -294,6 +294,23 @@ public actor OperationJournal {
             outcome.succeeded = result.succeeded
             outcome.failed = result.failed
 
+        case .shred(let paths, let passes):
+            // 覆写擦除后删除（不可撤销）：写盘仍收敛在本文件，未新增第二出口
+            for path in paths {
+                if let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+                   let size = (attrs[.size] as? NSNumber)?.int64Value {
+                    outcome.bytesReclaimed += size
+                }
+                do {
+                    try Self.overwriteAndRemove(path: path, passes: passes)
+                    outcome.succeeded.append(path)
+                } catch ShredError.unsupportedPath {
+                    outcome.failed[path] = "仅支持普通文件粉碎（目录请走清理/卸载）"
+                } catch {
+                    outcome.failed[path] = (error as NSError).localizedDescription
+                }
+            }
+
         case .backupAndRemove, .bootstrap, .thinBinaries:
             // backupAndRemove/bootstrap/thinBinaries 在对应需求版本（C8/H3/G4）接入 Helper
             for path in op.affectedPaths {
@@ -301,6 +318,36 @@ public actor OperationJournal {
             }
         }
         return outcome
+    }
+
+    /// 覆写擦除普通文件后删除。SSD/APFS 的写时复制与磨损均衡不保证物理擦除，
+    /// UI 必须向用户说明这一点；此处仅保证文件内容被覆盖且条目被移除。
+    private static func overwriteAndRemove(path: String, passes: Int) throws {
+        let fm = FileManager.default
+        var isDirectory: ObjCBool = false
+        guard fm.fileExists(atPath: path, isDirectory: &isDirectory), !isDirectory.boolValue else {
+            throw ShredError.unsupportedPath(path)
+        }
+        let size = ((try? fm.attributesOfItem(atPath: path))?[.size] as? NSNumber)?.int64Value ?? 0
+        if size > 0 {
+            let handle = try FileHandle(forUpdating: URL(fileURLWithPath: path))
+            defer { try? handle.close() }
+            var passIndex = 0
+            while passIndex < max(passes, 1) {
+                let byte: UInt8 = passIndex % 2 == 0 ? 0x00 : 0xFF
+                let filler = Data(repeating: byte, count: 64 * 1024)
+                try handle.seek(toOffset: 0)
+                var remaining = size
+                while remaining > 0 {
+                    let count = Int(min(Int64(filler.count), remaining))
+                    try handle.write(contentsOf: filler.prefix(count))
+                    remaining -= Int64(count)
+                }
+                try handle.synchronize()
+                passIndex += 1
+            }
+        }
+        try fm.removeItem(atPath: path)
     }
 
     // MARK: - plist 编辑（旧值记录 → 可撤销）
@@ -476,6 +523,10 @@ public actor OperationJournal {
 
 public enum JournalError: Error, Equatable {
     case unknownJournal(UUID)
+}
+
+enum ShredError: Error, Equatable {
+    case unsupportedPath(String)
 }
 
 extension TrashRestoreError {

@@ -59,6 +59,20 @@ struct ProcessRunnerTests {
         #expect(!result.succeeded)
     }
 
+    @Test("超时终止：子进程仍持有管道时不卡死（回归）")
+    func timeoutWithLingeringChild() async throws {
+        // 后台 sleep 继承 stdout/stderr 管道并存活；旧实现 readDataToEndOfFile 会等 30s。
+        let start = Date()
+        let result = try await runner.run(.init(
+            executablePath: "/bin/sh",
+            arguments: ["-c", "sleep 30 & sleep 30"],
+            timeout: .milliseconds(300)
+        ))
+        let elapsed = Date().timeIntervalSince(start)
+        #expect(result.timedOut)
+        #expect(elapsed < 5)
+    }
+
     // MARK: - 取消
 
     @Test("取消：外部 cancel 后返回 cancelled 标记")

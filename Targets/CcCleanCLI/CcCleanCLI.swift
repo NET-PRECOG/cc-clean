@@ -28,9 +28,13 @@ struct CcCleanCLI {
             await runSmoke()
         case "rulescan":
             await runRuleScan()
+        case "appscan":
+            await runAppScan()
+        case "pkgscan":
+            await runPackageScan()
         default:
             FileHandle.standardError.write("unknown command: \(command)\n".data(using: .utf8)!)
-            print("usage: cclean-cli [status|version|smoke|rulescan]")
+            print("usage: cclean-cli [status|version|smoke|rulescan|appscan|pkgscan]")
             exit(2)
         }
     }
@@ -87,6 +91,39 @@ struct CcCleanCLI {
     }
 
     /// 真实环境功能冒烟（全部只读服务，无写盘无删除；绕过签名的功能回归通道）。
+    /// 应用扫描 dry-run（只读快速模式：验证卸载列表数据源与系统/用户分类）。
+    static func runAppScan() async {
+        setvbuf(stdout, nil, _IONBF, 0)
+        let scanner = AppScanner(logger: Logger(category: .uninstall))
+        let start = Date()
+        let apps = await scanner.scan(enrich: false)
+        let system = apps.filter {
+            $0.isProtected || $0.bundlePath.hasPrefix("/System/") || $0.bundleId.hasPrefix("com.apple.")
+        }
+        print("=== 应用扫描 dry-run（只读，快速元数据） ===")
+        print("扫描根: \(AppScanner.defaultRoots.joined(separator: "、"))")
+        print("发现 \(apps.count) 个：用户 \(apps.count - system.count) / 系统 \(system.count)，用时 \(String(format: "%.2f", Date().timeIntervalSince(start)))s")
+        for app in apps.sorted(by: { $0.displayName < $1.displayName }).prefix(15) {
+            let tag = (app.bundlePath.hasPrefix("/System/") || app.bundleId.hasPrefix("com.apple.")) ? " [系统]" : ""
+            print("  · \(app.displayName)\(tag) — \(app.shortVersion ?? "—")")
+        }
+    }
+
+    /// 包管理器清单 dry-run（只读：探测 + 列表 + 结构化错误）。
+    static func runPackageScan() async {
+        setvbuf(stdout, nil, _IONBF, 0)
+        let service = PackageManagerService(logger: Logger(category: .general))
+        let inventory = await service.inventory()
+        print("=== 包管理器清单（只读） ===")
+        for status in inventory.statuses {
+            let state = status.isInstalled ? "已安装" : "未安装"
+            var line = "\(status.kind.displayName) [\(state)] \(status.version ?? "—") · \(status.packageCount) 包 · \(status.executablePath ?? "—")"
+            if let error = status.error { line += "  ⚠ \(error.message)" }
+            print(line)
+        }
+        print("合计 \(inventory.packages.count) 个全局包")
+    }
+
     static func runSmoke() async {
         // 立即刷新 stdout（管道/文件重定向时默认全缓冲，便于长跑时观察进度）
         setvbuf(stdout, nil, _IONBF, 0)

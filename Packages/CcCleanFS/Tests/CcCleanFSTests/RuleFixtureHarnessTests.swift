@@ -51,11 +51,11 @@ enum BundledRules {
 @Suite("S3-3/S3-4 内置规则与 fixture 框架")
 struct RuleFixtureHarnessTests {
 
-    @Test("全部内置规则文件通过校验，共 24 条路径规则 + 1 个计算型规则")
+    @Test("全部内置规则文件通过校验，共 27 条路径规则 + 1 个计算型规则")
     func bundledRulesValid() throws {
         let (rules, fileCount) = try BundledRules.loadAll()
-        #expect(fileCount == 7)   // cleanup×4 + devenv×1 + security×1 + healthcheck×1
-        #expect(rules.count == 24)
+        #expect(fileCount == 8)   // cleanup×5 + devenv×1 + security×1 + healthcheck×1
+        #expect(rules.count == 27)
         // id 全局唯一
         let ids = rules.map(\.id)
         #expect(Set(ids).count == ids.count)
@@ -154,7 +154,7 @@ struct RuleFixtureHarnessTests {
     @Test("逐条规则正反例：positive 命中、negative 不命中")
     func perRuleFixtures() async throws {
         let (rules, _) = try BundledRules.loadAll()
-        #expect(rules.count == 24)
+        #expect(rules.count == 27)
 
         for rule in rules {
             let fixtureRoot = FileManager.default.temporaryDirectory

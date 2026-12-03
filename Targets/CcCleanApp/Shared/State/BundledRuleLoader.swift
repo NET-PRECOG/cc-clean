@@ -2,7 +2,7 @@ import Foundation
 import CcCleanCore
 import CcCleanFS
 
-/// 内置规则加载唯一出口（SmartScan / JunkPreview 共用；校验失败的文件跳过并留痕）。
+/// 内置规则加载唯一出口（SmartScan / 自动清理等共用；校验失败的文件跳过并留痕）。
 enum BundledRuleLoader {
     static func load() -> [RuleFile] {
         let rulesRoot = Paths.sharedResources.appendingPathComponent("rules", isDirectory: true)

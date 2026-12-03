@@ -11,7 +11,7 @@ import AppKit
 /// 用法：窗口根视图 `.background(GlassWindowBackground())` + `.modifier(GlassWindowSetup())`
 /// + `.containerBackground(.clear, for: .window)` + `.preferredColorScheme(.dark)`。
 struct GlassWindowBackground: NSViewRepresentable {
-    var material: NSVisualEffectView.Material = .sidebar
+    var material: NSVisualEffectView.Material = .hudWindow
 
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
@@ -31,7 +31,7 @@ struct GlassWindowBackground: NSViewRepresentable {
 /// 模糊同一桌面，主内容玻璃与交通灯区域视觉一致；圆角由 layer 承载）。
 /// 用于首页功能卡片等「主内容玻璃表面」。
 struct GlassPanelBackground: NSViewRepresentable {
-    var material: NSVisualEffectView.Material = .sidebar
+    var material: NSVisualEffectView.Material = .hudWindow
     var cornerRadius: CGFloat = CCleanTheme.cardCornerRadius
 
     func makeNSView(context: Context) -> NSVisualEffectView {

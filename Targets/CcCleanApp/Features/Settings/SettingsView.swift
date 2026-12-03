@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import CcCleanCore
 import CcCleanFS
 import CcCleanOps
@@ -18,6 +19,7 @@ struct SettingsView: View {
                     CapabilityRow(capability: capability)
                 }
             }
+            HelperInstallSection()
             Section("关于") {
                 LabeledContent("版本", value: "0.1.0 (S0)")
                 LabeledContent("数据目录", value: Paths.appSupport.path)
@@ -28,6 +30,8 @@ struct SettingsView: View {
                     Task { await capability.refresh(force: true) }
                 }
             }
+            AutomaticCleanSection()
+            LogSection()
             Section("诊断") {
                 Button("导出诊断包") {
                     Task { await exportDiagnostics() }
@@ -75,7 +79,139 @@ struct SettingsView: View {
     }
 }
 
+/// 定时自动清理开关（G6 接线；默认关闭，高危项永不自动清理）。
+struct AutomaticCleanSection: View {
+    @State private var cleaner: AutomaticCleaner?
+    @State private var enabled = false
+    @State private var lastRun: String?
+
+    var body: some View {
+        Section("自动清理") {
+            Toggle("每日自动清理低风险垃圾", isOn: Binding(
+                get: { enabled },
+                set: { newValue in
+                    enabled = newValue
+                    Task { await apply(newValue) }
+                }))
+            Text("默认关闭。仅清理低风险且默认勾选的规则项；高危项永不自动清理；连续失败 2 次自动暂停。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if let lastRun {
+                Text(lastRun).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .task { await prepare() }
+    }
+
+    private func prepare() async {
+        guard cleaner == nil else { return }
+        let instance = await AutomaticCleanHolder.shared(store: DatabaseStoreHolder.shared)
+        cleaner = instance
+        enabled = await instance.isEnabled
+    }
+
+    private func apply(_ on: Bool) async {
+        guard let cleaner else { return }
+        if on {
+            await cleaner.enable()
+        } else {
+            await cleaner.disable()
+        }
+    }
+}
+
 /// 单项能力行：状态灯 + 名称 + 降级说明 + 引导按钮。
+/// 辅助程序安装/卸载（SMAppService.daemon；需 App 与 Helper 同一有效 Team 签名）。
+/// 文件日志设置：保留天数 + 打开日志目录（调试卡死/异常）。
+struct LogSection: View {
+    @State private var days = FileLogSink.shared.currentRetentionDays
+    private let options = [3, 7, 14, 30]
+
+    var body: some View {
+        Section("日志") {
+            Picker("保留天数", selection: $days) {
+                ForEach(options, id: \.self) { value in
+                    Text("\(value) 天").tag(value)
+                }
+            }
+            .onChange(of: days) { _, newValue in
+                FileLogSink.shared.setRetention(days: newValue)
+            }
+            Text(FileLogSink.shared.logDirectory.path)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Button("打开日志目录") {
+                NSWorkspace.shared.open(FileLogSink.shared.logDirectory)
+            }
+            Text("日志已脱敏（家目录/用户名替换为 <user>）；卡死或异常时把当日日志发我。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+struct HelperInstallSection: View {
+    @State private var statusText = HelperInstaller.statusText()
+    @State private var message: String?
+    @State private var busy = false
+
+    var body: some View {
+        Section("辅助程序（特权操作）") {
+            HStack {
+                Text(statusText)
+                Spacer()
+                if HelperInstaller.isEnabled {
+                    Button("卸载") { Task { await uninstall() } }
+                        .disabled(busy)
+                } else {
+                    Button("安装") { Task { await install() } }
+                        .disabled(busy)
+                }
+            }
+            Text("用于 TCC 逐服务重置、系统级卸载与高级维护。安装后需在「系统设置 › 通用 › 登录项与扩展」批准。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if let message {
+                Text(message).font(.caption).foregroundStyle(.orange)
+            }
+            if busy {
+                ProgressView().controlSize(.small)
+            }
+        }
+        .task { refreshStatus() }
+    }
+
+    private func refreshStatus() {
+        statusText = HelperInstaller.statusText()
+    }
+
+    private func install() async {
+        busy = true
+        defer { busy = false }
+        do {
+            try HelperInstaller.register()
+            message = "已提交注册；若状态为「待批准」，请到系统设置批准"
+        } catch {
+            message = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+        }
+        refreshStatus()
+    }
+
+    private func uninstall() async {
+        busy = true
+        defer { busy = false }
+        do {
+            try await HelperInstaller.unregister()
+            message = "已卸载辅助程序"
+        } catch {
+            message = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+        }
+        refreshStatus()
+    }
+}
+
 struct CapabilityRow: View {
 
     let capability: Capability

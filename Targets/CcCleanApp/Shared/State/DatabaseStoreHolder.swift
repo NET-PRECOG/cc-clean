@@ -28,6 +28,21 @@ enum FSIndexFactory {
     }
 }
 
+/// 定时自动清理单例（保持 NSBackgroundActivityScheduler 生命周期，设置页开关调用）。
+@MainActor
+enum AutomaticCleanHolder {
+    static var cached: AutomaticCleaner?
+    static func shared(store: DatabaseStore) async -> AutomaticCleaner {
+        if let cached { return cached }
+        let engine = RuleEngine(protected: .builtin, logger: Logger(category: .scan))
+        try? await engine.load(BundledRuleLoader.load())
+        let cleaner = AutomaticCleaner(
+            ruleEngine: engine, store: store, logger: Logger(category: .general))
+        cached = cleaner
+        return cleaner
+    }
+}
+
 /// OperationJournal 单例（App 生命周期共享；注入 XPCHelperClient 打通系统级通路，S10）。
 @MainActor
 enum OperationJournalHolder {

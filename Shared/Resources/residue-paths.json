@@ -10,6 +10,7 @@
     { "id": "l2.containers",         "path": "~/Library/Containers/{{bundleId}}",                   "layer": "L2", "risk": "medium", "confidence": "probable" },
     { "id": "l2.group-containers",   "path": "~/Library/Group Containers/{{teamId}}.{{bundleId}}",  "layer": "L2", "risk": "high",   "confidence": "probable" },
     { "id": "l2.logs",               "path": "~/Library/Logs/{{displayName}}",                      "layer": "L2", "risk": "low",    "confidence": "possible" },
+    { "id": "l2.crash-reports",      "path": "~/Library/Logs/DiagnosticReports/{{executableName}}*", "layer": "L2", "risk": "low",    "confidence": "probable" },
     { "id": "l2.saved-state",        "path": "~/Library/Saved Application State/{{bundleId}}.savedState", "layer": "L2", "risk": "low",  "confidence": "probable" },
     { "id": "l2.webkit",             "path": "~/Library/WebKit/{{bundleId}}",                       "layer": "L2", "risk": "low",    "confidence": "probable" },
     { "id": "l2.http-storages",      "path": "~/Library/HTTPStorages/{{bundleId}}",                 "layer": "L2", "risk": "low",    "confidence": "probable" },

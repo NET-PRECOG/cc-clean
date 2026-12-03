@@ -26,7 +26,7 @@ final class StatusPanelWindowController {
         // 状态栏图标：与 App 图标同源（源图中心 C+扫帚，菜单栏小尺寸彩色版）
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let url = Bundle.main.url(forResource: "StatusBarIcon", withExtension: "png"),
-           var icon = NSImage(contentsOf: url) {
+           let icon = NSImage(contentsOf: url) {
             icon.size = NSSize(width: 22, height: 22)   // 44×44 @2x 源
             icon.isTemplate = false                     // 保留品牌蓝青色
             item.button?.image = icon
