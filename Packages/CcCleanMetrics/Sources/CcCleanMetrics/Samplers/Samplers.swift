@@ -189,9 +189,14 @@ public final class CPUMemorySampler: MetricSampling, @unchecked Sendable {
 /// 网络与磁盘采样器（getifaddrs 差分；磁盘 IO 差分依赖 IOKit，POC-T5 后接入）。
 public final class NetworkDiskSampler: MetricSampling, @unchecked Sendable {
 
+    /// 每接口 32 位计数器（内核 if_data.ifi_ibytes/ifi_obytes 实际为 32 位；即使
+    /// RTM_IFLIST2 的 if_data64 高 32 位在 macOS 26 也恒 0——实测验证）。
+    struct IfCounters: Equatable {
+        var rx: UInt32
+        var tx: UInt32
+    }
     struct NetSnapshot: Equatable {
-        let rxBytes: Int64
-        let txBytes: Int64
+        let interfaces: [String: IfCounters]
         let at: Date
     }
     struct DiskSnapshot: Equatable {
@@ -228,33 +233,49 @@ public final class NetworkDiskSampler: MetricSampling, @unchecked Sendable {
         return MetricBatch(timestamp: Date(), samples: samples)
     }
 
-    /// getifaddrs 差分（排除 loopback）。
+    /// 网络速率差分（正确实时上传/下载）：
+    /// getifaddrs 读物理接口 `en*`（Wi-Fi/以太网）的 32 位累计计数——内核计数实际为 32 位
+    /// （实测：macOS 26 RTM_IFLIST2 的 if_data64 高 32 位恒 0），故做 **per-interface 回绕补偿差分**；
+    /// 排除 lo0/awdl0/llw0/utun*/bridge* 等虚拟接口（与 en* 重复计算且接口增删会使合计跳变）。
     static func networkRates(previous: NetSnapshot?) -> (rx: Double, tx: Double, snapshot: NetSnapshot)? {
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return nil }
         defer { freeifaddrs(ifaddr) }
 
-        var rxTotal: Int64 = 0, txTotal: Int64 = 0
+        var counters: [String: IfCounters] = [:]
         var cursor: UnsafeMutablePointer<ifaddrs>? = first
         while let current = cursor {
             let ifa = current.pointee
             if let sa = ifa.ifa_addr, sa.pointee.sa_family == UInt8(AF_LINK),
-               String(cString: ifa.ifa_name) != "lo0",
                let dataPtr = ifa.ifa_data {
-                let data = dataPtr.assumingMemoryBound(to: if_data.self)
-                rxTotal += Int64(data.pointee.ifi_ibytes)
-                txTotal += Int64(data.pointee.ifi_obytes)
+                let name = String(cString: ifa.ifa_name)
+                if name.hasPrefix("en") {   // 物理接口（Wi-Fi/以太网）
+                    let data = dataPtr.assumingMemoryBound(to: if_data.self)
+                    counters[name] = IfCounters(
+                        rx: data.pointee.ifi_ibytes,
+                        tx: data.pointee.ifi_obytes)
+                }
             }
             cursor = ifa.ifa_next
         }
-        let snapshot = NetSnapshot(rxBytes: rxTotal, txBytes: txTotal, at: Date())
+        let snapshot = NetSnapshot(interfaces: counters, at: Date())
 
         guard let previous else { return (0, 0, snapshot) }
         let elapsed = snapshot.at.timeIntervalSince(previous.at)
         guard elapsed > 0.1 else { return (0, 0, snapshot) }
-        let rx = Double(max(rxTotal - previous.rxBytes, 0)) / elapsed
-        let tx = Double(max(txTotal - previous.txBytes, 0)) / elapsed
-        return (rx, tx, snapshot)
+        var rxBytes = 0.0
+        var txBytes = 0.0
+        for (name, current) in counters {
+            guard let last = previous.interfaces[name] else { continue }   // 新接口无基线
+            rxBytes += Double(Self.wrapDelta(current.rx, last.rx))
+            txBytes += Double(Self.wrapDelta(current.tx, last.tx))
+        }
+        return (rxBytes / elapsed, txBytes / elapsed, snapshot)
+    }
+
+    /// 32 位计数器差分（跨 4GB 回绕补偿：当前 < 上次视为回绕）。
+    static func wrapDelta(_ current: UInt32, _ last: UInt32) -> UInt32 {
+        current >= last ? current - last : (UInt32.max - last) + current + 1
     }
 
     /// 磁盘 IO 差分：依赖 IOKit DLDiskStatistics（POC-T5 真机校准后接入），
